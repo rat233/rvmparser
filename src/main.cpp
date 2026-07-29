@@ -178,6 +178,16 @@ Options:
                                       implies that material id of group is used.
   --tolerance=value                   Tessellation tolerance, given in world frame. Default value
                                       is 0.1.
+  --tessellation-strategy=<adaptive|fixed>
+                                      Tessellation strategy for circular primitives (cylinders,
+                                      tori, spheres, snouts, dishes).
+                                        adaptive: segment count varies with radius (sagitta-based),
+                                                  larger pipes get more segments. Original behavior.
+                                        fixed:    all circular primitives use the same segment count
+                                                  regardless of radius (Navisworks-style).
+                                      Default value is fixed.
+  --fixed-segments=<uint>             Number of segments for a full circle when using the 'fixed'
+                                      tessellation strategy. Default value is 16.
   --cull-scale=value                  Cull objects smaller than cull-scale times tolerance. Set to
                                       a negative value to disable culling. Disabled by default.
 
@@ -234,7 +244,10 @@ int main(int argc, char** argv)
   std::string output_rev;
   std::string output_obj_stem;
   std::string color_attribute;
-  
+
+  TessellationStrategy tessellationStrategy = TessellationStrategy::Fixed;
+  unsigned fixedSegments = 16;
+
   Store* store = new Store();
 
   for (int i = 1; i < argc; i++) {
@@ -328,6 +341,25 @@ int main(int argc, char** argv)
           should_tessellate = true;
           continue;
         }
+        else if (key == "--tessellation-strategy") {
+          std::string lower;
+          for (const char c : val) lower.push_back(static_cast<char>(std::tolower(c)));
+          if (lower == "adaptive") {
+            tessellationStrategy = TessellationStrategy::Adaptive;
+          }
+          else if (lower == "fixed") {
+            tessellationStrategy = TessellationStrategy::Fixed;
+          }
+          else {
+            logger(2, "Unknown tessellation strategy '%s', expected 'adaptive' or 'fixed'", val.c_str());
+            return -1;
+          }
+          continue;
+        }
+        else if (key == "--fixed-segments") {
+          fixedSegments = std::max(3u, static_cast<unsigned>(std::stoul(val)));
+          continue;
+        }
       }
 
       fprintf(stderr, "Unrecognized argument '%s'", arg.c_str());
@@ -415,7 +447,8 @@ int main(int argc, char** argv)
     unsigned maxSamples = 100;
 
     auto time0 = std::chrono::high_resolution_clock::now();
-    Tessellator tessellator(logger, tolerance, cullLeafThreshold, cullGeometryThreshold, maxSamples);
+    Tessellator tessellator(logger, tolerance, cullLeafThreshold, cullGeometryThreshold, maxSamples,
+                            tessellationStrategy, fixedSegments);
     store->apply(&tessellator);
     auto time1 = std::chrono::high_resolution_clock::now();
     auto e0 = std::chrono::duration_cast<std::chrono::milliseconds>((time1 - time0)).count();

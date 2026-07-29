@@ -17,12 +17,15 @@ namespace {
 
 }
 
-Tessellator::Tessellator(Logger logger, float tolerance, float cullLeafThreshold, float cullGeometryThreshold, unsigned maxSamples) :
+Tessellator::Tessellator(Logger logger, float tolerance, float cullLeafThreshold, float cullGeometryThreshold, unsigned maxSamples,
+                         TessellationStrategy strategy, unsigned fixedSegments) :
   logger(logger),
   tolerance(tolerance),
   maxSamples(maxSamples),
   cullLeafThresholdScaled(tolerance * cullLeafThreshold),
-  cullGeometryThresholdScaled(tolerance * cullGeometryThreshold)
+  cullGeometryThresholdScaled(tolerance * cullGeometryThreshold),
+  strategy(strategy),
+  fixedSegments(fixedSegments)
 {
 }
 
@@ -61,7 +64,7 @@ void Tessellator::init(class Store& store_)
 {
   store = &store_;
 
-  factory = new TriangulationFactory(store, logger, tolerance, 3, maxSamples),
+  factory = new TriangulationFactory(store, logger, tolerance, 3, maxSamples, strategy, fixedSegments);
 
   store->arenaTriangulation.clear();
 

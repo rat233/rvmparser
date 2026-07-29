@@ -275,12 +275,15 @@ namespace {
 }
 
 
-TriangulationFactory::TriangulationFactory(Store* store, Logger logger, float tolerance, unsigned minSamples, unsigned maxSamples) :
+TriangulationFactory::TriangulationFactory(Store* store, Logger logger, float tolerance, unsigned minSamples, unsigned maxSamples,
+                                           TessellationStrategy strategy, unsigned fixedSegments) :
   store(store),
   logger(logger),
   tolerance(tolerance),
   minSamples(minSamples),
-  maxSamples(std::max(minSamples, maxSamples))
+  maxSamples(std::max(minSamples, maxSamples)),
+  strategy(strategy),
+  fixedSegments(std::max(3u, std::min(fixedSegments, std::max(minSamples, maxSamples))))
 {
 }
 
@@ -289,6 +292,20 @@ unsigned TriangulationFactory::sagittaBasedSegmentCount(float arc, float radius,
 {
   float samples = arc / std::acos(std::max(-1.f, 1.f - tolerance / (scale*radius)));
   return std::min(maxSamples, unsigned(std::max(float(minSamples), std::ceil(samples))));
+}
+
+
+unsigned TriangulationFactory::segmentCount(float arc, float radius, float scale)
+{
+  if (strategy == TessellationStrategy::Fixed) {
+    // In fixed mode, scale the segment count proportionally to the arc fraction
+    // so that a half-circle gets half the segments of a full circle, etc.
+    // But the full-circle segment count is always fixedSegments regardless of radius.
+    float arcFraction = arc / twopi;
+    unsigned n = unsigned(std::max(3.f, std::ceil(fixedSegments * arcFraction)));
+    return std::min(maxSamples, std::max(minSamples, n));
+  }
+  return sagittaBasedSegmentCount(arc, radius, scale);
 }
 
 
@@ -507,7 +524,7 @@ Triangulation* TriangulationFactory::rectangularTorus(Arena* arena, const Geomet
   //}
 
   auto & tor = geo->rectangularTorus;
-  auto segments = sagittaBasedSegmentCount(tor.angle, tor.outer_radius, scale);
+  auto segments = segmentCount(tor.angle, tor.outer_radius, scale);
   auto samples = segments + 1;  // Assumed to be open, add extra sample.
 
   auto * tri = arena->alloc<Triangulation>();
@@ -642,8 +659,8 @@ Triangulation* TriangulationFactory::circularTorus(Arena* arena, const Geometry*
   //}
 
   auto & ct = geo->circularTorus;
-  unsigned segments_l = sagittaBasedSegmentCount(ct.angle, ct.offset + ct.radius, scale); // large radius, toroidal direction
-  unsigned segments_s = sagittaBasedSegmentCount(twopi, ct.radius, scale); // small radius, poloidal direction
+  unsigned segments_l = segmentCount(ct.angle, ct.offset + ct.radius, scale); // large radius, toroidal direction
+  unsigned segments_s = segmentCount(twopi, ct.radius, scale); // small radius, poloidal direction
 
   auto * tri = arena->alloc<Triangulation>();
   tri->error = std::max(sagittaBasedError(ct.angle, ct.offset + ct.radius, scale, segments_l),
@@ -778,7 +795,7 @@ Triangulation* TriangulationFactory::snout(Arena* arena, const Geometry* geo, fl
   
   auto & sn = geo->snout;
   auto radius_max = std::max(sn.radius_b, sn.radius_t);
-  unsigned segments = sagittaBasedSegmentCount(twopi, radius_max, scale);
+  unsigned segments = segmentCount(twopi, radius_max, scale);
   unsigned samples = segments;  // assumed to be closed
 
   auto * tri = arena->alloc<Triangulation>();
@@ -911,7 +928,7 @@ Triangulation* TriangulationFactory::cylinder(Arena* arena, const Geometry* geo,
   //  return;
   //}
   const auto & cy = geo->cylinder;
-  unsigned segments = sagittaBasedSegmentCount(twopi, cy.radius, scale);
+  unsigned segments = segmentCount(twopi, cy.radius, scale);
   unsigned samples = segments;  // Assumed to be closed
 
   auto * tri = arena->alloc<Triangulation>();
@@ -1009,7 +1026,7 @@ Triangulation* TriangulationFactory::sphereBasedShape(Arena* arena, const Geomet
     scale_z = 0;
   }
 
-  unsigned segments = sagittaBasedSegmentCount(twopi, radius, scale);
+  unsigned segments = segmentCount(twopi, radius, scale);
   unsigned samples = segments;  // Assumed to be closed
 
   auto * tri = arena->alloc<Triangulation>();

@@ -4,14 +4,25 @@
 #include "StoreVisitor.h"
 #include "LinAlg.h"
 
+enum class TessellationStrategy {
+  Adaptive,   // Segment count varies with radius (sagitta-based), original behavior
+  Fixed       // All circular primitives use the same segment count (Navisworks-style)
+};
+
 class TriangulationFactory
 {
 public:
-  TriangulationFactory(Store* store, Logger logger, float tolerance, unsigned minSamples, unsigned maxSamples);
+  TriangulationFactory(Store* store, Logger logger, float tolerance, unsigned minSamples, unsigned maxSamples,
+                       TessellationStrategy strategy = TessellationStrategy::Adaptive, unsigned fixedSegments = 16);
 
   unsigned sagittaBasedSegmentCount(float arc, float radius, float scale);
 
   float sagittaBasedError(float arc, float radius, float scale, unsigned samples);
+
+  /// Returns segment count according to the active strategy.
+  /// In Adaptive mode this delegates to sagittaBasedSegmentCount;
+  /// in Fixed mode it returns fixedSegments (clamped to [3, maxSamples]).
+  unsigned segmentCount(float arc, float radius, float scale);
 
   Triangulation* pyramid(Arena* arena, const Geometry* geo, float scale);
 
@@ -37,6 +48,8 @@ private:
   float tolerance = 0.f / 0.f;
   unsigned minSamples = 3;
   unsigned maxSamples = 100;
+  TessellationStrategy strategy = TessellationStrategy::Adaptive;
+  unsigned fixedSegments = 16;
 
   std::vector<float> vertices;
   std::vector<Vec3f> vec3;
@@ -57,7 +70,8 @@ class Tessellator : public StoreVisitor
 public:
   Tessellator() = delete;
   Tessellator(const Tessellator&) = delete;
-  Tessellator(Logger logger, float tolerance, float cullLeafThreshold, float cullGeometryThreshold, unsigned maxSamples);
+  Tessellator(Logger logger, float tolerance, float cullLeafThreshold, float cullGeometryThreshold, unsigned maxSamples,
+              TessellationStrategy strategy = TessellationStrategy::Adaptive, unsigned fixedSegments = 16);
 
   Tessellator& operator=(const Tessellator&) = delete;
 
@@ -99,6 +113,8 @@ protected:
   unsigned maxSamples = 100;
   float cullLeafThresholdScaled = 0.f / 0.f;
   float cullGeometryThresholdScaled = 0.f / 0.f;
+  TessellationStrategy strategy = TessellationStrategy::Adaptive;
+  unsigned fixedSegments = 16;
   Arena arena;
   TriangulationFactory* factory = nullptr;
   Logger logger;
