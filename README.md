@@ -1,7 +1,7 @@
 # rvmparser
 
-[![Build Status](https://github.com/cdyk/rvmparser/actions/workflows/build.yml/badge.svg)](https://github.com/cdyk/rvmparser/actions/)
-[![Publish](https://github.com/cdyk/rvmparser/actions/workflows/publish.yml/badge.svg)](https://github.com/cdyk/rvmparser/actions/)
+[![Build Status](https://github.com/cdyk/rvmparser/actions/workflows/build.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
+[![Publish](https://github.com/cdyk/rvmparser/actions/workflows/publish.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
 
 
 Code to work with AVEVA PDMS RVM files. Written completely from scratch, intended to be very fast, small, and with _little dependencies_, so it is trivial to include in existing projects.
@@ -39,7 +39,7 @@ Options:
                                       with its children. Default is no groups are discarded.
   --output-json=<filename.json>       Write hierarchy with attributes to a json file.
   --output-txt=<filename.txt>         Dump all group names to a text file.
-  --output-rev=filename.rev           Write database as a text .rev file.
+  --output-rev=filename.rev           Write database as a text review file.
   --output-obj=<filenamestem>         Write geometry to an obj file. The suffices .obj and .mtl are
                                       added to the filenamestem.
   --output-gltf=<filename.gltf>       Write geometry into a GLTF file (pure JSON with buffers base64
@@ -69,13 +69,20 @@ Options:
                                       implies that material id of group is used.
   --tolerance=value                   Tessellation tolerance, given in world frame. Default value
                                       is 0.1.
+  --tessellation-strategy=<adaptive|fixed>
+                                      Tessellation strategy for circular primitives (cylinders,
+                                      tori, spheres, snouts, dishes).
+                                        adaptive: segment count varies with radius (sagitta-based),
+                                                  larger pipes get more segments. Original behavior.
+                                        fixed:    all circular primitives use the same segment count
+                                                  regardless of radius (Navisworks-style).
+                                      Default value is fixed.
+  --fixed-segments=<uint>             Number of segments for a full circle when using the 'fixed'
+                                      tessellation strategy. Default value is 16.
   --cull-scale=value                  Cull objects smaller than cull-scale times tolerance. Set to
                                       a negative value to disable culling. Disabled by default.
 ```
 
-## Binary releases
-
-Download automatic release builds from [releases](https://github.com/cdyk/rvmparser/releases)
 
 ## Building from source
 
