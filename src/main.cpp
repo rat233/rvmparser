@@ -173,11 +173,27 @@ Options:
                                       attributes below the split point are included in the first
                                       file, while subsequent files while have empty nodes just to
                                       represent the hierarchy. Default value is 0.
+  --output-gltf-split-count=<uint>    When used together with --output-gltf-split-level, distribute
+                                      the subtrees at the split level into N files using balanced
+                                      bin-packing by geometry weight (vertex count), instead of one
+                                      file per subtree. Also writes a {stem}.split.json manifest that
+                                      records which subtrees ended up in which file. Default value
+                                      is 0 (disabled, one file per subtree).
   --group-bounding-boxes              Include wireframe of boundingboxes of groups in output.
   --color-attribute=key               Specify which attributes that contain color, empty key
                                       implies that material id of group is used.
   --tolerance=value                   Tessellation tolerance, given in world frame. Default value
                                       is 0.1.
+  --tessellation-strategy=<adaptive|fixed>
+                                      Tessellation strategy for circular primitives (cylinders,
+                                      tori, spheres, snouts, dishes).
+                                        adaptive: segment count varies with radius (sagitta-based),
+                                                  larger pipes get more segments. Original behavior.
+                                        fixed:    all circular primitives use the same segment count
+                                                  regardless of radius (Navisworks-style).
+                                      Default value is fixed.
+  --fixed-segments=<uint>             Number of segments for a full circle when using the 'fixed'
+                                      tessellation strategy. Default value is 16.
   --cull-scale=value                  Cull objects smaller than cull-scale times tolerance. Set to
                                       a negative value to disable culling. Disabled by default.
 
@@ -230,11 +246,15 @@ int main(int argc, char** argv)
   bool output_gltf_attributes = true;
   bool output_gltf_merge_geos = true;
   size_t output_gltf_split_level = 0;
+  size_t output_gltf_split_count = 0;
 
   std::string output_rev;
   std::string output_obj_stem;
   std::string color_attribute;
-  
+
+  TessellationStrategy tessellationStrategy = TessellationStrategy::Fixed;
+  unsigned fixedSegments = 16;
+
   Store* store = new Store();
 
   for (int i = 1; i < argc; i++) {
@@ -311,6 +331,10 @@ int main(int argc, char** argv)
           output_gltf_split_level = std::stoul(val);
           continue;
         }
+        else if (key == "--output-gltf-split-count") {
+          output_gltf_split_count = std::stoul(val);
+          continue;
+        }
         else if (key == "--color-attribute") {
           color_attribute = val;
           continue;
@@ -326,6 +350,25 @@ int main(int argc, char** argv)
         else if (key == "--chunk-tiny") {
           chunkTinyVertexThreshold = std::stoul(val);
           should_tessellate = true;
+          continue;
+        }
+        else if (key == "--tessellation-strategy") {
+          std::string lower;
+          for (const char c : val) lower.push_back(static_cast<char>(std::tolower(c)));
+          if (lower == "adaptive") {
+            tessellationStrategy = TessellationStrategy::Adaptive;
+          }
+          else if (lower == "fixed") {
+            tessellationStrategy = TessellationStrategy::Fixed;
+          }
+          else {
+            logger(2, "Unknown tessellation strategy '%s', expected 'adaptive' or 'fixed'", val.c_str());
+            return -1;
+          }
+          continue;
+        }
+        else if (key == "--fixed-segments") {
+          fixedSegments = std::max(3u, static_cast<unsigned>(std::stoul(val)));
           continue;
         }
       }
@@ -415,7 +458,8 @@ int main(int argc, char** argv)
     unsigned maxSamples = 100;
 
     auto time0 = std::chrono::high_resolution_clock::now();
-    Tessellator tessellator(logger, tolerance, cullLeafThreshold, cullGeometryThreshold, maxSamples);
+    Tessellator tessellator(logger, tolerance, cullLeafThreshold, cullGeometryThreshold, maxSamples,
+                            tessellationStrategy, fixedSegments);
     store->apply(&tessellator);
     auto time1 = std::chrono::high_resolution_clock::now();
     auto e0 = std::chrono::duration_cast<std::chrono::milliseconds>((time1 - time0)).count();
@@ -527,6 +571,7 @@ int main(int argc, char** argv)
     if (exportGLTF(store, logger,
                    output_gltf.c_str(),
                    output_gltf_split_level,
+                   output_gltf_split_count,
                    output_gltf_rotate_z_to_y,
                    output_gltf_center,
                    output_gltf_attributes,

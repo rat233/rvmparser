@@ -39,3 +39,15 @@ msvc15/rvmparser
 
 make/obj
 make/rvmparser
+
+# lib
+libs/
+
+# vcpkg
+msvc15/vcpkg/
+
+# pdb
+*.pdb
+
+# VS Code
+.vscode/
