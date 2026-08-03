@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cassert>
+#include <string>
 #include <vector>
 #include <algorithm>
 #include <span>
@@ -76,6 +77,13 @@ namespace {
       size_t index = 0;   // Which subtree we are to descend
       bool done = false;  // Set to true when there are no more splits
     } split;
+
+    // Balanced splitting state (LPT bin packing by geometry weight)
+    size_t splitCount = 0;                 // Target number of parts (0 or 1 = disabled)
+    std::vector<size_t> subtreeBin;        // subtreeBin[i] = part that subtree i belongs to
+    std::vector<uint64_t> subtreeWeight;   // Geometry weight of each subtree
+    std::vector<std::string> subtreeName;  // Name of each subtree, for the split manifest
+    size_t currentPart = 0;                // Part currently being written
 
     bool centerModel = true;
     bool rotateZToY = true;
@@ -633,8 +641,23 @@ namespace {
     size_t nextLevel = level + 1;
     if (nextLevel == ctx.split.level) {
       for (const Node* child = firstChild; child; child = child->next) {
-        if (ctx.split.index == ctx.split.choose) {
-          ctx.logger(0, "exportGLTF: At split level %zu: Restricting to subtree %zu", nextLevel, ctx.split.index);
+        bool include;
+        if (ctx.splitCount > 1) {
+          // Balanced split: subtree belongs to the part assigned by bin packing
+          assert(ctx.split.index < ctx.subtreeBin.size());
+          include = (ctx.subtreeBin[ctx.split.index] == ctx.currentPart);
+        }
+        else {
+          include = (ctx.split.index == ctx.split.choose);
+        }
+        if (include) {
+          if (ctx.splitCount > 1) {
+            ctx.logger(0, "exportGLTF: At split level %zu: subtree %zu ('%s') -> part %zu",
+                       nextLevel, ctx.split.index, ctx.subtreeName[ctx.split.index].c_str(), ctx.currentPart);
+          }
+          else {
+            ctx.logger(0, "exportGLTF: At split level %zu: Restricting to subtree %zu", nextLevel, ctx.split.index);
+          }
           children.PushBack(processNode(ctx, model, child, nextLevel), model.rjAlloc);
         }
         ctx.split.index++;
@@ -685,11 +708,22 @@ namespace {
     rj::Value rjNode(rj::kObjectType);
     rj::Value children(rj::kArrayType);
 
-    // If we are splitting, only include attributes and geometries below the split
-    // point in the first file
+    // If we are splitting, only include attributes and geometries above the split
+    // point in the first file/part
     bool includeContent = true;
-    if (level < ctx.split.level && ctx.split.index != 0) {
-      includeContent = false;
+    if (level < ctx.split.level) {
+      if (ctx.splitCount > 1) {
+        // Balanced split mode: content above the split level belongs to part 0 only
+        if (ctx.currentPart != 0) {
+          includeContent = false;
+        }
+      }
+      else {
+        // Original mode: content above the split level belongs to the first file
+        if (ctx.split.index != 0) {
+          includeContent = false;
+        }
+      }
     }
 
     switch (node->kind) {
@@ -1022,10 +1056,214 @@ namespace {
     return success;
   }
 
+  // ------- balanced split helpers -------------------------------------------
+
+  // Geometry weight of a subtree: number of tessellated vertices. Geometries
+  // without triangulation (e.g. lines) count as a small constant.
+  uint64_t countSubtreeWeight(const Node* node)
+  {
+    uint64_t w = 0;
+    if (node->kind == Node::Kind::Group) {
+      for (const Geometry* geo = node->group.geometries.first; geo; geo = geo->next) {
+        if (geo->triangulation) {
+          w += geo->triangulation->vertices_n;
+        }
+        else {
+          w += 2;
+        }
+      }
+    }
+    for (const Node* child = node->children.first; child; child = child->next) {
+      w += countSubtreeWeight(child);
+    }
+    return w;
+  }
+
+  const char* nodeDisplayName(const Node* node)
+  {
+    switch (node->kind) {
+    case Node::Kind::File:  return node->file.path != nullptr ? node->file.path : "";
+    case Node::Kind::Model: return node->model.name != nullptr ? node->model.name : "";
+    case Node::Kind::Group: return node->group.name != nullptr ? node->group.name : "";
+    default: return "";
+    }
+  }
+
+  // Enumerate the subtrees at the split level, mirroring the traversal order
+  // and level numbering of processChildren/processNode (root nodes are at
+  // level 1, independent of the rotate-z-to-y wrapper node). The index
+  // assigned here corresponds exactly to ctx.split.index during the write pass.
+  void enumerateSplitSubtrees(Context& ctx, const Node* firstChild, size_t level)
+  {
+    const size_t nextLevel = level + 1;
+    if (nextLevel == ctx.split.level) {
+      for (const Node* child = firstChild; child; child = child->next) {
+        ctx.subtreeWeight.push_back(countSubtreeWeight(child));
+        ctx.subtreeName.emplace_back(nodeDisplayName(child));
+      }
+    }
+    else {
+      for (const Node* child = firstChild; child; child = child->next) {
+        enumerateSplitSubtrees(ctx, child->children.first, nextLevel);
+      }
+    }
+  }
+
+  // Pre-scan the store to find the subtrees at the split level and assign each
+  // of them to one of ctx.splitCount parts using LPT (longest processing time)
+  // greedy bin packing on geometry weight. May reduce ctx.splitCount, or
+  // disable balanced splitting entirely (ctx.splitCount = 0) if no subtrees
+  // are found at the split level.
+  void computeSplitBins(Context& ctx, Store* store)
+  {
+    enumerateSplitSubtrees(ctx, store->getFirstRoot(), 0);
+
+    const size_t numSubtrees = ctx.subtreeWeight.size();
+    if (numSubtrees == 0) {
+      ctx.logger(1, "exportGLTF: No subtrees found at split level %zu, disabling balanced split", ctx.split.level);
+      ctx.splitCount = 0;
+      return;
+    }
+
+    if (numSubtrees < ctx.splitCount) {
+      ctx.logger(1, "exportGLTF: Only %zu subtrees at split level %zu, reducing split-count from %zu to %zu",
+                 numSubtrees, ctx.split.level, ctx.splitCount, numSubtrees);
+      ctx.splitCount = numSubtrees;
+    }
+
+    // Sort subtree indices by weight, descending
+    std::vector<size_t> order(numSubtrees);
+    for (size_t i = 0; i < numSubtrees; i++) order[i] = i;
+    std::sort(order.begin(), order.end(), [&ctx](size_t a, size_t b) {
+      return ctx.subtreeWeight[a] > ctx.subtreeWeight[b];
+    });
+
+    // LPT: repeatedly place the heaviest remaining subtree into the lightest part
+    ctx.subtreeBin.assign(numSubtrees, 0);
+    std::vector<uint64_t> binWeight(ctx.splitCount, 0);
+    for (const size_t idx : order) {
+      size_t lightestBin = 0;
+      for (size_t b = 1; b < ctx.splitCount; b++) {
+        if (binWeight[b] < binWeight[lightestBin]) lightestBin = b;
+      }
+      ctx.subtreeBin[idx] = lightestBin;
+      binWeight[lightestBin] += ctx.subtreeWeight[idx];
+    }
+
+    uint64_t wMin = binWeight[0];
+    uint64_t wMax = binWeight[0];
+    uint64_t wTotal = 0;
+    for (size_t b = 0; b < ctx.splitCount; b++) {
+      wMin = std::min(wMin, binWeight[b]);
+      wMax = std::max(wMax, binWeight[b]);
+      wTotal += binWeight[b];
+    }
+    ctx.logger(0, "exportGLTF: Balanced split: %zu subtrees into %zu parts, total weight %llu, min %llu, max %llu (ratio %.2f)",
+               numSubtrees, ctx.splitCount,
+               (unsigned long long)wTotal, (unsigned long long)wMin, (unsigned long long)wMax,
+               wMin != 0 ? double(wMax) / double(wMin) : 0.0);
+
+    const uint64_t average = wTotal / ctx.splitCount;
+    for (size_t i = 0; i < numSubtrees; i++) {
+      if (ctx.subtreeWeight[i] > average) {
+        ctx.logger(1, "exportGLTF: Subtree %zu ('%s') weight %llu exceeds average part weight %llu and will dominate its part",
+                   i, ctx.subtreeName[i].c_str(),
+                   (unsigned long long)ctx.subtreeWeight[i], (unsigned long long)average);
+      }
+    }
+  }
+
+  // Write the {stem}.split.json manifest describing the balanced split.
+  bool writeSplitManifest(Context& ctx)
+  {
+    const std::string manifestPath = std::string(ctx.path) + ".split.json";
+
+    // Base name of the stem, used for the part file names in the manifest
+    const char* base = ctx.path;
+    for (const char* p = ctx.path; *p != '\0'; p++) {
+      if (*p == '/' || *p == '\\') base = p + 1;
+    }
+
+    // Gather per-part weights and subtree lists (in original traversal order)
+    std::vector<uint64_t> partWeight(ctx.splitCount, 0);
+    std::vector<std::vector<size_t>> partSubtrees(ctx.splitCount);
+    for (size_t i = 0; i < ctx.subtreeBin.size(); i++) {
+      const size_t b = ctx.subtreeBin[i];
+      assert(b < ctx.splitCount);
+      partWeight[b] += ctx.subtreeWeight[i];
+      partSubtrees[b].push_back(i);
+    }
+
+    rj::Document doc(rj::kObjectType);
+    auto& alloc = doc.GetAllocator();
+
+    doc.AddMember("partCount", static_cast<uint64_t>(ctx.splitCount), alloc);
+    doc.AddMember("splitLevel", static_cast<uint64_t>(ctx.split.level), alloc);
+    doc.AddMember("weightMetric", "vertices", alloc);
+
+    rj::Value parts(rj::kArrayType);
+    for (size_t p = 0; p < ctx.splitCount; p++) {
+      rj::Value part(rj::kObjectType);
+
+      const std::string fileName = std::string(base) + std::to_string(p) + ctx.suffix;
+      part.AddMember("file", rj::Value(fileName.c_str(), alloc), alloc);
+      part.AddMember("weight", partWeight[p], alloc);
+
+      rj::Value subtrees(rj::kArrayType);
+      for (const size_t i : partSubtrees[p]) {
+        subtrees.PushBack(rj::Value(ctx.subtreeName[i].c_str(), alloc), alloc);
+      }
+      part.AddMember("subtrees", subtrees, alloc);
+
+      parts.PushBack(part, alloc);
+    }
+    doc.AddMember("parts", parts, alloc);
+
+    rj::Value globalOrder(rj::kArrayType);
+    for (const auto& name : ctx.subtreeName) {
+      globalOrder.PushBack(rj::Value(name.c_str(), alloc), alloc);
+    }
+    doc.AddMember("globalOrder", globalOrder, alloc);
+
+#ifdef _WIN32
+    FILE* out = nullptr;
+    const errno_t err = fopen_s(&out, manifestPath.c_str(), "wb");
+    if (err != 0) {
+      char buf[256];
+      if (strerror_s(buf, sizeof(buf), err) != 0) {
+        buf[0] = '\0';
+      }
+      ctx.logger(2, "exportGLTF: Failed to open %s for writing: %s", manifestPath.c_str(), buf);
+      return false;
+    }
+    assert(out);
+#else
+    FILE* out = fopen(manifestPath.c_str(), "wb");
+    if (out == nullptr) {
+      ctx.logger(2, "exportGLTF: Failed to open %s for writing.", manifestPath.c_str());
+      return false;
+    }
+#endif
+
+    std::vector<char> writeBuffer(0x10000);
+    rj::FileWriteStream os(out, writeBuffer.data(), writeBuffer.size());
+    rj::PrettyWriter<rj::FileWriteStream> writer(os);
+    writer.SetIndent(' ', 2);
+    const bool ok = doc.Accept(writer);
+    fclose(out);
+
+    if (!ok) {
+      ctx.logger(2, "exportGLTF: Failed to write split manifest %s", manifestPath.c_str());
+      return false;
+    }
+    ctx.logger(0, "exportGLTF: Wrote split manifest %s", manifestPath.c_str());
+    return true;
+  }
+
 }
 
 
-bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel, bool rotateZToY, bool centerModel, bool includeAttributes, bool mergeGeometries)
+bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel, size_t splitCount, bool rotateZToY, bool centerModel, bool includeAttributes, bool mergeGeometries)
 {
   Context ctx{
     .logger = logger,
@@ -1035,6 +1273,7 @@ bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel
     .mergeGeometries = mergeGeometries
   };
   ctx.split.level = splitLevel;
+  ctx.splitCount = splitCount;
 
   { // Split into stem and suffix
     size_t o = 0; // offset of last dot
@@ -1073,18 +1312,33 @@ bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel
   }
 
 
+  // Balanced splitting: validate, pre-scan subtree weights and assign parts
+  if (ctx.splitCount > 1) {
+    if (ctx.split.level == 0) {
+      ctx.logger(2, "exportGLTF: --output-gltf-split-count requires --output-gltf-split-level > 0");
+      return false;
+    }
+    computeSplitBins(ctx, store); // May reduce ctx.splitCount, or set it to 0 to fall back to original mode
+  }
+
   ctx.logger(0, "exportGLTF: rotate-z-to-y=%u center=%u attributes=%u",
              ctx.rotateZToY ? 1 : 0,
              ctx.centerModel ? 1 : 0,
              ctx.includeAttributes ? 1 : 0);
-  do {
-    ctx.split.index = 0;
 
-    std::vector<char> tmp(1);
-    const char* currentPath = path;
-    if (ctx.split.choose != 0) {
+  if (ctx.splitCount > 1) {
+    // Balanced split mode: write ctx.splitCount parts of roughly equal geometry
+    // weight. Subtrees are assigned to parts by LPT bin packing, but are
+    // emitted in their original hierarchy order within each part.
+    for (size_t part = 0; part < ctx.splitCount; part++) {
+      ctx.split.index = 0;
+      ctx.currentPart = part;
+
+      // All files are numbered in balanced mode, including part 0
+      std::vector<char> tmp(1);
+      const char* currentPath = path;
       while (true) {
-        int n = snprintf(tmp.data(), tmp.size(), "%s%zu%s", ctx.path, ctx.split.choose, ctx.suffix);
+        int n = snprintf(tmp.data(), tmp.size(), "%s%zu%s", ctx.path, part, ctx.suffix);
         if (n < 0) {
           ctx.logger(2, "exportGLTF: sprintf error");
           return false;
@@ -1095,15 +1349,46 @@ bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel
         }
         tmp.resize(n + 1);
       }
+
+      if (!processSubtree(ctx, currentPath, store->getFirstRoot())) {
+        return false;
+      }
+      ctx.logger(0, "exportGLTF: Wrote %s (part %zu/%zu)", currentPath, part + 1, ctx.splitCount);
     }
 
-    if (!processSubtree(ctx, currentPath, store->getFirstRoot())) {
+    if (!writeSplitManifest(ctx)) {
       return false;
     }
-    ctx.logger(0, "exportGLTF: Wrote %s", currentPath);
-    ctx.split.choose++;
-  } while (ctx.split.choose < ctx.split.index);
+  }
+  else {
+    // Original mode: no split, or one file per subtree at the split level
+    do {
+      ctx.split.index = 0;
 
+      std::vector<char> tmp(1);
+      const char* currentPath = path;
+      if (ctx.split.choose != 0) {
+        while (true) {
+          int n = snprintf(tmp.data(), tmp.size(), "%s%zu%s", ctx.path, ctx.split.choose, ctx.suffix);
+          if (n < 0) {
+            ctx.logger(2, "exportGLTF: sprintf error");
+            return false;
+          }
+          if (n < tmp.size()) {
+            currentPath = tmp.data();
+            break;
+          }
+          tmp.resize(n + 1);
+        }
+      }
+
+      if (!processSubtree(ctx, currentPath, store->getFirstRoot())) {
+        return false;
+      }
+      ctx.logger(0, "exportGLTF: Wrote %s", currentPath);
+      ctx.split.choose++;
+    } while (ctx.split.choose < ctx.split.index);
+  }
 
   return true;
 }

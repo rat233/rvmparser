@@ -40,13 +40,13 @@ msvc15/rvmparser
 make/obj
 make/rvmparser
 
-# 第三方库
+# lib
 libs/
 
 # vcpkg
 msvc15/vcpkg/
 
-# 调试产物
+# pdb
 *.pdb
 
 # VS Code

@@ -173,6 +173,12 @@ Options:
                                       attributes below the split point are included in the first
                                       file, while subsequent files while have empty nodes just to
                                       represent the hierarchy. Default value is 0.
+  --output-gltf-split-count=<uint>    When used together with --output-gltf-split-level, distribute
+                                      the subtrees at the split level into N files using balanced
+                                      bin-packing by geometry weight (vertex count), instead of one
+                                      file per subtree. Also writes a {stem}.split.json manifest that
+                                      records which subtrees ended up in which file. Default value
+                                      is 0 (disabled, one file per subtree).
   --group-bounding-boxes              Include wireframe of boundingboxes of groups in output.
   --color-attribute=key               Specify which attributes that contain color, empty key
                                       implies that material id of group is used.
@@ -240,6 +246,7 @@ int main(int argc, char** argv)
   bool output_gltf_attributes = true;
   bool output_gltf_merge_geos = true;
   size_t output_gltf_split_level = 0;
+  size_t output_gltf_split_count = 0;
 
   std::string output_rev;
   std::string output_obj_stem;
@@ -322,6 +329,10 @@ int main(int argc, char** argv)
         }
         else if (key == "--output-gltf-split-level") {
           output_gltf_split_level = std::stoul(val);
+          continue;
+        }
+        else if (key == "--output-gltf-split-count") {
+          output_gltf_split_count = std::stoul(val);
           continue;
         }
         else if (key == "--color-attribute") {
@@ -560,6 +571,7 @@ int main(int argc, char** argv)
     if (exportGLTF(store, logger,
                    output_gltf.c_str(),
                    output_gltf_split_level,
+                   output_gltf_split_count,
                    output_gltf_rotate_z_to_y,
                    output_gltf_center,
                    output_gltf_attributes,
