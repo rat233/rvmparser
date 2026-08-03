@@ -1,7 +1,7 @@
 # rvmparser
 
-[![Build Status](https://github.com/cdyk/rvmparser/actions/workflows/build.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
-[![Publish](https://github.com/cdyk/rvmparser/actions/workflows/publish.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
+[![Build Status](https://github.com/rat233/rvmparser/actions/workflows/build.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
+[![Publish](https://github.com/rat233/rvmparser/actions/workflows/publish.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
 
 
 Code to work with AVEVA PDMS RVM files. Written completely from scratch, intended to be very fast, small, and with _little dependencies_, so it is trivial to include in existing projects.
@@ -64,6 +64,12 @@ Options:
                                       attributes below the split point are included in the first
                                       file, while subsequent files while have empty nodes just to
                                       represent the hierarchy. Default value is 0.
+  --output-gltf-split-count=<uint>    When used together with --output-gltf-split-level, distribute
+                                      the subtrees at the split level into N files using balanced
+                                      bin-packing by geometry weight (vertex count), instead of one
+                                      file per subtree. Also writes a {stem}.split.json manifest that
+                                      records which subtrees ended up in which file. Default value
+                                      is 0 (disabled, one file per subtree).
   --group-bounding-boxes              Include wireframe of boundingboxes of groups in output.
   --color-attribute=key               Specify which attributes that contain color, empty key
                                       implies that material id of group is used.
