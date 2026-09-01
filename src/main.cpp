@@ -168,6 +168,13 @@ Options:
                                       of having a dummy holder node to hold each geometry piece.
                                       This transform geometries into common frames, disable this to
                                       avoid that. Default value is true.
+  --output-gltf-separate-cylinders=<bool>
+                                      If true, straight pipe segments (cylinders attached directly
+                                      to a group) are emitted as one mesh per segment, while all
+                                      other geometry pieces of the same group and all child-group
+                                      contents keep the normal merge behavior. This separates
+                                      straight pipes without splitting fittings into primitive
+                                      pieces. Default value is false.
   --output-gltf-split-level=<uint>    Specify a level in the hierarchy to split the output into
                                       multiple files, where 0 implies no split. Geometries and
                                       attributes below the split point are included in the first
@@ -197,7 +204,6 @@ Options:
   --cull-scale=value                  Cull objects smaller than cull-scale times tolerance. Set to
                                       a negative value to disable culling. Disabled by default.
 
-Post bug reports or questions at https://github.com/cdyk/rvmparser
 )help", argv0);
   }
 
@@ -245,6 +251,7 @@ int main(int argc, char** argv)
   bool output_gltf_center = false;
   bool output_gltf_attributes = true;
   bool output_gltf_merge_geos = true;
+  bool output_gltf_separate_cylinders = false;
   size_t output_gltf_split_level = 0;
   size_t output_gltf_split_count = 0;
 
@@ -325,6 +332,10 @@ int main(int argc, char** argv)
         }
         else if (key == "--output-gltf-merge-geos") {
           output_gltf_merge_geos = parseBool(logger, arg, val);
+          continue;
+        }
+        else if (key == "--output-gltf-separate-cylinders") {
+          output_gltf_separate_cylinders = parseBool(logger, arg, val);
           continue;
         }
         else if (key == "--output-gltf-split-level") {
@@ -575,7 +586,8 @@ int main(int argc, char** argv)
                    output_gltf_rotate_z_to_y,
                    output_gltf_center,
                    output_gltf_attributes,
-                   output_gltf_merge_geos))
+                   output_gltf_merge_geos,
+                   output_gltf_separate_cylinders))
     {
       long long e = std::chrono::duration_cast<std::chrono::milliseconds>((std::chrono::high_resolution_clock::now() - time0)).count();
       logger(0, "Exported gltf in %lldms", e);

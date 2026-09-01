@@ -90,6 +90,7 @@ namespace {
     bool includeAttributes = false;
     bool glbContainer = false;
     bool mergeGeometries = true;
+    bool separateCylinders = false;
   };
 
 
@@ -670,7 +671,8 @@ namespace {
     }
   }
 
-  void addGeometries(Context& ctx, Model& model, rj::Value& rjNode, rj::Value& rjNodeChildren, std::vector<GeometryItem>& geos, const bool modifyNodeTransform)
+  // Original merge behavior: merge multiple geometries, or emit holders for each.
+  void addGeometriesMerged(Context& ctx, Model& model, rj::Value& rjNode, rj::Value& rjNodeChildren, std::vector<GeometryItem>& geos, const bool modifyNodeTransform)
   {
     // Handle merging of multiple geometries
     if (ctx.mergeGeometries && 1 < geos.size()) {
@@ -699,6 +701,44 @@ namespace {
         }
       }
     }
+  }
+
+  void addGeometries(Context& ctx, Model& model, rj::Value& rjNode, rj::Value& rjNodeChildren, std::vector<GeometryItem>& geos, const bool modifyNodeTransform)
+  {
+    // Separate-cylinders mode: split straight pipe segments by HIERARCHY, not by name.
+    //
+    // PDMS hierarchy is fixed: SITE > ZONE > PIPE > BRANCH > (elements). A BRANCH holds
+    // straight pipe segments (cylinders) as its OWN geometries, and holds fittings
+    // (VALVE/FLANGE/TEE/...) as CHILD groups one level deeper. A fitting group is a leaf
+    // (no child groups); its own geometries are the fitting body primitives.
+    //
+    // Therefore: a group is a straight-pipe container (BRANCH) iff it HAS child groups
+    // (modifyNodeTransform == false, i.e. node->children.first != nullptr). Only such a
+    // group whose own geometries are ALL cylinders is split into one mesh per segment.
+    // Leaf groups (fittings, even all-cylinder ones like a TEE) are never split.
+    if (ctx.separateCylinders && !modifyNodeTransform && geos.size() > 1) {
+      bool allCylinders = true;
+      for (const GeometryItem& item : geos) {
+        if (item.geo->kind != Geometry::Kind::Cylinder) {
+          allCylinders = false;
+          break;
+        }
+      }
+
+      if (allCylinders) {
+        // Pure straight-pipe container: emit each cylinder segment as an independent mesh holder.
+        for (const GeometryItem& item : geos) {
+          rj::Value geometryNode(rj::kObjectType);
+          if (insertGeometryIntoNode(ctx, model, geometryNode, item.geo)) {
+            addChildNode(model, rjNodeChildren, geometryNode);
+          }
+        }
+        return;
+      }
+      // Mixed-geometry group: fall through to the normal merge behavior below.
+    }
+
+    addGeometriesMerged(ctx, model, rjNode, rjNodeChildren, geos, modifyNodeTransform);
   }
 
   uint32_t processNode(Context& ctx, Model& model, const Node* node, size_t level)
@@ -1263,14 +1303,15 @@ namespace {
 }
 
 
-bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel, size_t splitCount, bool rotateZToY, bool centerModel, bool includeAttributes, bool mergeGeometries)
+bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel, size_t splitCount, bool rotateZToY, bool centerModel, bool includeAttributes, bool mergeGeometries, bool separateCylinders)
 {
   Context ctx{
     .logger = logger,
     .centerModel = centerModel,
     .rotateZToY = rotateZToY,
     .includeAttributes = includeAttributes,
-    .mergeGeometries = mergeGeometries
+    .mergeGeometries = mergeGeometries,
+    .separateCylinders = separateCylinders
   };
   ctx.split.level = splitLevel;
   ctx.splitCount = splitCount;

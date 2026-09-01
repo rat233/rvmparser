@@ -5,6 +5,13 @@
 #include <cassert>
 #include <cstring>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace {
 
   template<typename T>
@@ -31,6 +38,131 @@ uint64_t fnv_1a(const char* bytes, size_t l)
     hash = hash * 0x100000001B3;
   }
   return hash;
+}
+
+
+namespace {
+
+  // Strict UTF-8 validation: every multi-byte sequence must be well formed
+  // (correct continuation bytes, no overlong encodings, no surrogates,
+  // no code points above U+10FFFF). Returns true if the whole buffer is
+  // valid UTF-8.
+  bool isValidUtf8(const uint8_t* p, size_t n)
+  {
+    size_t i = 0;
+    bool sawNonAscii = false;
+    while (i < n) {
+      uint8_t b = p[i];
+      if (b < 0x80) {
+        i++;
+        continue;
+      }
+      sawNonAscii = true;
+
+      // Determine expected sequence length and minimal valid code point.
+      size_t len;
+      uint32_t cp;
+      uint32_t minCp;
+      if ((b & 0xE0) == 0xC0) {        // 110xxxxx
+        len = 2; cp = b & 0x1F; minCp = 0x80;
+      }
+      else if ((b & 0xF0) == 0xE0) {   // 1110xxxx
+        len = 3; cp = b & 0x0F; minCp = 0x800;
+      }
+      else if ((b & 0xF8) == 0xF0) {   // 11110xxx
+        len = 4; cp = b & 0x07; minCp = 0x10000;
+      }
+      else {
+        return false; // invalid lead byte (10xxxxxx or 11111xxx)
+      }
+      if (i + len > n) return false;   // truncated sequence
+
+      for (size_t k = 1; k < len; k++) {
+        uint8_t c = p[i + k];
+        if ((c & 0xC0) != 0x80) return false;
+        cp = (cp << 6) | (c & 0x3F);
+      }
+      if (cp < minCp) return false;                 // overlong encoding
+      if (cp >= 0xD800 && cp <= 0xDFFF) return false; // UTF-16 surrogates
+      if (cp > 0x10FFFF) return false;
+      i += len;
+    }
+    // Pure ASCII buffers are trivially valid UTF-8; report them as UTF-8 too.
+    (void)sawNonAscii;
+    return true;
+  }
+
+}
+
+TextEncoding detectTextEncoding(const void* ptr, size_t size)
+{
+  auto * p = (const uint8_t*)ptr;
+  if (size >= 2) {
+    if (p[0] == 0xFF && p[1] == 0xFE) return TextEncoding::Utf16Le;
+    if (p[0] == 0xFE && p[1] == 0xFF) return TextEncoding::Utf16Be;
+  }
+  if (size >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) {
+    return TextEncoding::Utf8;
+  }
+  return isValidUtf8(p, size) ? TextEncoding::Utf8 : TextEncoding::Ansi;
+}
+
+const char* textEncodingName(TextEncoding enc)
+{
+  switch (enc) {
+  case TextEncoding::Utf8:    return "UTF-8";
+  case TextEncoding::Ansi:    return "system ANSI (e.g. GBK/CP936)";
+  case TextEncoding::Utf16Le: return "UTF-16LE";
+  case TextEncoding::Utf16Be: return "UTF-16BE";
+  }
+  return "unknown";
+}
+
+
+bool toUtf8(TextEncoding enc, const char* a, const char* b, std::vector<char>& out)
+{
+  out.clear();
+  if (a >= b) return true;
+
+  if (enc == TextEncoding::Utf8) {
+    out.assign(a, b);
+    return true;
+  }
+
+#ifdef _WIN32
+  // Determine the source code page for the Win32 conversion functions.
+  UINT srcCp;
+  switch (enc) {
+  case TextEncoding::Ansi:    srcCp = CP_ACP;    break;
+  case TextEncoding::Utf16Le: srcCp = 1200;      break;
+  case TextEncoding::Utf16Be: srcCp = 1201;      break;
+  default:                    return false;
+  }
+
+  const int srcLen = (int)(b - a);
+
+  // Source -> UTF-16
+  int wLen = MultiByteToWideChar(srcCp, MB_ERR_INVALID_CHARS, a, srcLen, nullptr, 0);
+  if (wLen == 0) return false;
+  std::vector<wchar_t> wide(wLen);
+  if (MultiByteToWideChar(srcCp, MB_ERR_INVALID_CHARS, a, srcLen, wide.data(), wLen) == 0) {
+    return false;
+  }
+
+  // UTF-16 -> UTF-8
+  int u8Len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wLen, nullptr, 0, nullptr, nullptr);
+  if (u8Len == 0) return false;
+  out.resize(u8Len);
+  if (WideCharToMultiByte(CP_UTF8, 0, wide.data(), wLen, out.data(), u8Len, nullptr, nullptr) == 0) {
+    out.clear();
+    return false;
+  }
+  return true;
+#else
+  // No conversion available on this platform; pass the bytes through unchanged.
+  out.assign(a, b);
+  return true;
+#endif
 }
 
 

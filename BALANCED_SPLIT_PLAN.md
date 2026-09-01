@@ -8,6 +8,24 @@
 > （HYP 实测：547 文件，最大 185MB / 最小 4.3KB）。均衡分割保证每个 part 的 JSON chunk
 > 均低于 V8 字符串上限（~512MB），且文件大小在同一数量级内。
 
+状态：均衡分割与 `--output-gltf-separate-cylinders` 均已实现。对于 PDMS 管道，生产
+转换使用 `--output-gltf-merge-geos=true` + `--output-gltf-separate-cylinders=true`；
+分割只负责文件归属，不改变 `SITE > ZONE > PIPE > BRAN > 元件` 层级，也不把管件
+内部的 Cylinder 误拆为直管段。
+
+对于 PDMS 管道模型，分割与几何组织是两个独立维度。生产转换推荐同时使用：
+
+```
+--output-gltf-merge-geos=true
+--output-gltf-separate-cylinders=true
+--output-gltf-split-level=<L>
+--output-gltf-split-count=4
+```
+
+`separate-cylinders` 只改变 BRAN 直属直管段与管件子层级内图元的输出方式；
+`split-level` / `split-count` 只改变子树的文件归属。分割不会把管件内部的 Cylinder
+误拆成直管段，也不会改变 `SITE > ZONE > PIPE > BRAN > 元件` 的层级。
+
 ---
 
 ## 1. 新增命令行参数
@@ -125,7 +143,8 @@ for idx in sortedIndices:
 bool exportGLTF(Store* store, Logger logger, const char* path,
                 size_t splitLevel, size_t splitCount,
                 bool rotateZToY, bool centerModel,
-                bool includeAttributes, bool mergeGeometries);
+                bool includeAttributes, bool mergeGeometries,
+                bool separateCylinders);
 ```
 
 ### 3.3 `src/ExportGLTF.cpp`
@@ -224,9 +243,10 @@ if (level < ctx.split.level) {
 bool exportGLTF(Store* store, Logger logger, const char* path,
                 size_t splitLevel, size_t splitCount,
                 bool rotateZToY, bool centerModel,
-                bool includeAttributes, bool mergeGeometries)
+                bool includeAttributes, bool mergeGeometries,
+                bool separateCylinders)
 {
-  // ... 现有 Context 初始化 ...
+  // ... 现有 Context 初始化（包含 separateCylinders）...
   ctx.split.level = splitLevel;
   ctx.splitCount = splitCount;
 
@@ -314,6 +334,7 @@ bool writeSplitManifest(Context& ctx, const char* basePath) {
 rvmparser.exe --output-gltf=out.glb \
   --output-gltf-center=true --output-gltf-rotate-z-to-y=true \
   --output-gltf-attributes=true --output-gltf-merge-geos=true \
+  --output-gltf-separate-cylinders=true \
   --output-gltf-split-level=3 --output-gltf-split-count=4 \
   --tolerance=0.1 --fixed-segments=12 \
   HYP-2026-7-16.Rvm

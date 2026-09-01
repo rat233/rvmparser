@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <cstddef>
+#include <vector>
 
 class Store;
 
@@ -15,6 +16,25 @@ void* xcalloc(size_t count, size_t size);
 void* xrealloc(void* ptr, size_t size);
 
 uint64_t fnv_1a(const char* bytes, size_t l);
+
+// Text encoding detection for text payloads (e.g. ATT attribute files).
+// Used to read each file with its correct encoding so that names interned from
+// different files (RVM vs ATT) compare equal byte-for-byte.
+enum class TextEncoding {
+  Utf8,     // Valid UTF-8 (pure ASCII is included here).
+  Ansi,     // Not valid UTF-8; assume the system ANSI code page (e.g. GBK/CP936).
+  Utf16Le,  // UTF-16 little endian (BOM detected).
+  Utf16Be,  // UTF-16 big endian (BOM detected).
+};
+
+TextEncoding detectTextEncoding(const void* ptr, size_t size);
+const char* textEncodingName(TextEncoding enc);
+
+// Convert the byte range [a,b) from the given encoding to UTF-8, writing the
+// result into `out` (which is cleared first). Returns false on conversion
+// failure, in which case `out` is left empty. TextEncoding::Utf8 simply copies
+// the range. On non-Windows platforms non-UTF-8 input is copied unchanged.
+bool toUtf8(TextEncoding enc, const char* a, const char* b, std::vector<char>& out);
 
 
 struct Arena
@@ -111,4 +131,4 @@ void align(Store* store, Logger logger);
 bool exportJson(Store* store, Logger logger, const char* path);
 bool discardGroups(Store* store, Logger logger, const void* ptr, size_t size);
 bool exportRev(Store* store, Logger logger, const char* path);
-bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel, size_t splitCount, bool rotateZToY, bool centerModel, bool includeAttributes, bool mergeGeometries);
+bool exportGLTF(Store* store, Logger logger, const char* path, size_t splitLevel, size_t splitCount, bool rotateZToY, bool centerModel, bool includeAttributes, bool mergeGeometries, bool separateCylinders);
