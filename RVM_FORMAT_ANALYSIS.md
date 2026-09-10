@@ -17,6 +17,7 @@
 5. **几何块共享一个公共前缀。** 公共部分包含块版本、几何 kind、12 个矩阵浮点数和 6 个局部包围盒浮点数；之后按 kind 读取具体参数。
 6. **解析结果不保留原始 RVM 块。** 节点、字符串、几何和 FacetGroup 数据复制到 `Store` 的 arena；原始文件由 `main.cpp` 的内存映射提供，解析结束后映射可以释放。
 7. **连接、三角化、颜色和组包围盒不是 RVM 原始字段。** 它们分别由 `connect`、`align`、`Colorizer`、`AddGroupBBox` 和 `Tessellator` 等后处理阶段计算或补充。
+8. **三维模型表示由 11 种基础图元和非基础表示构成。** 基础图元是 kind 1 到 11 的参数化几何（见第 6 节）；非基础图元的表示形式包括 Line 线段、FacetGroup 任意多边形面组，以及“组层级 + 逐几何变换矩阵”把图元组合成复杂设备的实例化方式（见 6.11）。
 
 ## 2. 从文件到后处理的总体流程
 
@@ -355,6 +356,24 @@ M_3x4.data[9..11]  = 平移列 (m03, m13, m23)
 | 10 | `Line` | `a`, `b` | 2 个 float = 8 B | `geo->line` |
 | 11 | `FacetGroup` | 见下节的可变长结构 | 可变 | `geo->facetGroup` |
 
+这 11 种 kind 构成当前项目已知的全部基础图元种类。各 kind 的形状语义依据参数命名与下游代码（[src/TriangulationFactory.cpp](src/TriangulationFactory.cpp)、[src/Connect.cpp](src/Connect.cpp)、[src/Align.cpp](src/Align.cpp)）中的实际使用方式归纳：
+
+| kind | 名称 | 形状语义 |
+|---:|---|---|
+| 1 | Pyramid | 矩形截面渐变体（四棱台）：局部 z 轴上下对称于原点，底面尺寸 `bottom` 位于 `z = -height/2`，顶面尺寸 `top` 位于 `z = +height/2`，两个截面沿 `offset` 方向相互错开；两端面为矩形 |
+| 2 | Box | 以局部原点为中心、三轴边长为 `lengths[0..2]` 的长方体，六个矩形面 |
+| 3 | RectangularTorus | 绕局部 z 轴的圆弧环段：截面为 `inner_radius..outer_radius` 与 `±height/2` 之间的矩形环带，弧角 `angle`，两端面为矩形 |
+| 4 | CircularTorus | 圆截面弯头：管截面半径 `radius`，绕距局部原点 `offset` 的圆心弯曲 `angle` 弧度 |
+| 5 | EllipticalDish | 底圆半径 `baseRadius`、高 `height` 的碟形封头，三角化走 `sphereBasedShape` |
+| 6 | SphericalDish | 底圆半径 `baseRadius`、矢高 `height` 的球面碟形封头；下游按 `(baseRadius² + height²) / (2·height)` 反推球半径 |
+| 7 | Snout | 圆锥台：底半径 `radius_b`、顶半径 `radius_t`、高 `height`，端面可偏移 `offset`，底/顶端面可分别按 `bshear`/`tshear` 剪切形成斜切端面 |
+| 8 | Cylinder | 半径 `radius`、高 `height` 的圆柱 |
+| 9 | Sphere | 直径 `diameter` 的球，三角化使用 `diameter / 2` 作为半径 |
+| 10 | Line | 局部 x 轴上的线段 `(a, 0, 0)..(b, 0, 0)`，不生成面片 |
+| 11 | FacetGroup | 任意多边形面组，见 6.10，是唯一非参数化的可变长 payload |
+
+在连接推导中，Pyramid、Box、RectangularTorus 的端口为矩形接口（Square），CircularTorus、EllipticalDish、SphericalDish、Snout、Cylinder 的端口为圆接口（Circular），Sphere、Line、FacetGroup 不产生端口（接口 Undefined）。
+
 角度字段在解析时没有转换；下游连接和三角化代码直接把它们交给 `sin`、`cos` 等函数，因此当前项目按弧度语义使用角度。
 
 ### 6.1 Pyramid
@@ -486,6 +505,17 @@ Geometry::facetGroup
 - 第 `i` 个顶点的坐标位于 `vertices[3*i .. 3*i+2]`，法线位于 `normals[3*i .. 3*i+2]`；
 - 文件中没有三角形索引；轮廓会在 `Tessellator::facetGroup` 中进一步三角化；
 - 顶点和法线在解析时保持几何局部坐标，变换由后续阶段使用 `M_3x4` 完成。
+
+### 6.11 非基础图元的其他三维模型表示形式
+
+当前项目支持的几何中，除 6.1 到 6.9 的参数化基础图元外，还存在以下非基础图元的三维模型表示形式：
+
+1. **Line 线段表示（kind 10）。** Line 只有 `a`、`b` 两个参数，描述局部 x 轴上的一条线段，不进入三角化流程，GLTF 导出中单独处理。它表达的是中心线/线框类几何，而不是面片。
+2. **FacetGroup 任意多边形面组（kind 11）。** FacetGroup 不依赖参数化公式，直接存储多边形轮廓、顶点坐标和逐顶点法线，可以表达任意形状（含带内洞的轮廓和自由多面体），再由 `Tessellator::facetGroup` 三角化。它是当前 RVM 子集中唯一的自由网格表示，也是复杂异形部件在 RVM 中的承载方式。
+3. **组层级与实例变换的组合表示。** 复杂设备不对应单一图元，而是由 `CNTB` 组树组织大量基础图元，每个几何通过自身 `M_3x4` 放置到目标位姿。RVM 的完整模型表示是“参数化图元 + 层级变换”的组合；当前项目代码中没有遇到或保存布尔运算、NURBS 曲面等其他表示形式。
+4. **`Geometry::Type` 语义标记。** `PRIM`/`OBST`/`INSU` 三种块产生 Primitive/Obstruction/Insulation 三种 Type。它们复用同一套 11 种 kind，仅在语义（普通几何、遮挡体、保温层）和透明度来源上不同，不引入新的几何表示。
+
+需要说明：Line 与 FacetGroup 虽然在 kind 编号 1..11 之内，但从表示形式上看它们不是参数化基础图元——Line 退化为线段，FacetGroup 展开为任意网格。
 
 ## 7. `Store` 中的实际存储结构
 

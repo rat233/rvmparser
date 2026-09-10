@@ -3,7 +3,6 @@
 [![Build Status](https://github.com/cdyk/rvmparser/actions/workflows/build.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
 [![Publish](https://github.com/cdyk/rvmparser/actions/workflows/publish.yml/badge.svg)](https://github.com/rat233/rvmparser/actions/)
 
-[English](README.md) | [中文](README_zh.md)
 
 Code to work with AVEVA PDMS RVM files. Written completely from scratch, intended to be very fast, small, and with _little dependencies_, so it is trivial to include in existing projects.
 
@@ -60,24 +59,11 @@ Options:
                                       of having a dummy holder node to hold each geometry piece.
                                       This transform geometries into common frames, disable this to
                                       avoid that. Default value is true.
-  --output-gltf-separate-cylinders=<bool>
-                                      If true, straight pipe segments (cylinders attached directly
-                                      to a group) are emitted as one mesh per segment, while all
-                                      other geometry pieces of the same group and all child-group
-                                      contents keep the normal merge behavior. This separates
-                                      straight pipes without splitting fittings into primitive
-                                      pieces. Default value is false.
   --output-gltf-split-level=<uint>    Specify a level in the hierarchy to split the output into
                                       multiple files, where 0 implies no split. Geometries and
                                       attributes below the split point are included in the first
                                       file, while subsequent files while have empty nodes just to
                                       represent the hierarchy. Default value is 0.
-  --output-gltf-split-count=<uint>    When used together with --output-gltf-split-level, distribute
-                                      the subtrees at the split level into N files using balanced
-                                      bin-packing by geometry weight (vertex count), instead of one
-                                      file per subtree. Also writes a {stem}.split.json manifest that
-                                      records which subtrees ended up in which file. Default value
-                                      is 0 (disabled, one file per subtree).
   --group-bounding-boxes              Include wireframe of boundingboxes of groups in output.
   --color-attribute=key               Specify which attributes that contain color, empty key
                                       implies that material id of group is used.
@@ -96,34 +82,6 @@ Options:
   --cull-scale=value                  Cull objects smaller than cull-scale times tolerance. Set to
                                       a negative value to disable culling. Disabled by default.
 ```
-
-### Straight-pipe separation mode
-
-For PDMS pipeline models, the logical hierarchy is:
-
-```
-SITE > ZONE > PIPE > BRAN > elements
-```
-
-The recommended export for section extraction is:
-
-```
-rvmparser.exe \
-  --output-gltf-merge-geos=true \
-  --output-gltf-separate-cylinders=true \
-  --output-gltf=output.glb input.rvm
-```
-
-With this combination, direct cylinder geometry in the BRAN-level container is emitted as
-one independent mesh per straight-pipe segment. Fittings remain grouped and their internal
-primitive geometry, including cylinders used by valves, flanges, tees, and elbows, remains
-merged as one fitting mesh. The exporter uses the hierarchy relationship and the set of direct
-geometry kinds; it does not require names such as `of` or `of BRANCH`.
-
-`--output-gltf-merge-geos=false` remains available as the original primitive-level no-merge
-mode. It is independent from `--output-gltf-separate-cylinders`; use `merge-geos=true` with
-`separate-cylinders=true` when the goal is to split only straight pipes while keeping fittings
-compact.
 
 
 ## Building from source
