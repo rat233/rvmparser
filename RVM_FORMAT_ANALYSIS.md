@@ -789,3 +789,32 @@ parse CNTB:
 - 三角化： [src/Tessellator.h](src/Tessellator.h)、[src/Tessellator.cpp](src/Tessellator.cpp)
 - GLTF 使用和输出变换： [src/ExportGLTF.cpp](src/ExportGLTF.cpp)
 - 项目功能概览和命令行说明： [README.md](README.md)
+
+---
+
+## 12. PDMS RVM 源数据边界 vs `rvmparser` 已知遗漏项（实测核查）
+
+以下清单基于 **PDMS 12.1.SP4（`SAM / SAMPLE` MDB）全量导出对照** 实测整理，用于快速区分“RVM 文件本身就没有导出”还是“`rvmparser` 解析/转换链路尚待完善”。
+
+### 12.1 RVM 文件本身固有的缺失（换用任何 RVM 解析器也无法获得）
+
+1. **受导出 MDB 与表示设置（`REPRE`）约束**：未在 PDMS 导出阶段开启 `repre obst on` / `repre insu on` 时，文件中完全没有 `OBST` / `INSU` 块；若仅从局部 MDB（如 `/PIPE`）导出，则只包含该 MDB 挂载的元素。
+2. **参数化截面与元件库关联丢失**：
+   - 钢结构 `SCTN`/`GENSEC`/`PANE`/`AEXTR` 在 PDMS 导出 RVM 时已预先乘以世界变换并离散为世界坐标 `FacetGroup`（对应 `M_3x4 = 0.001 * I`），RVM 内不再保留 `SPRF`/`SPRO` 截面规格、`POSS`/`POSE`、`JUSL`/`BANG`。
+   - 元件库引用（`SPRE`/`CATR`）、连接端口（`PPOS`/`PDIR`/`PBOR`/`PCON`）、管道隐式直管段 `TUBI` 的 `ITLE`/`LBOR`/`SPRE`（RVM 中直管段直接作为 `Cylinder` 归属在 `BRAN` 下，不保留前序元件 `RefNo`）。
+   - `Draft`（`PADD`）、`Catalog`、`Property`、`Dictionary`、`SystemDB`（人员/团队/MDB/权限）不在 `.rvm` 中；常规工程属性依赖配套 `.att` 文件且受导出时字段勾选范围限制。
+3. **无显式负实体布尔节点**：即使开启 `export holes on`，RVM 仅体现为布尔后/多轮廓 `FacetGroup`，不保存 `NCYL`/`NBOX` 等负实体基元节点。
+
+### 12.2 `rvmparser` 当前解析与导出链路尚待完善项
+
+1. **原始图元参数与原生 `M_3x4` 未导出（已识别）**：
+   - `Store` 内部完整保存了 11 类图元的 `M_3x4`、`bboxLocal`、`bboxWorld` 与原始尺寸参数（如圆柱半径/高、圆环半径/角度等），但当前标准 `--output-json` 仅输出节点树与 `bbox`，`--output-gltf` 仅输出三角网格与 `GL_LINES`，未保留原始图元参数；且 `align()` 会在三角化前修改相邻圆形图元的旋转基准。
+2. **`Primitive` / `Obstruction` / `Insulation` 类型标记与同物同名拆组未区分**：
+   - `ParserRVM.cpp` 在内存 `Geometry::type` 上区分了 `PRIM`（实体）、`OBST`（碰撞包络）与 `INSU`（保温层），但 `ExportGLTF.cpp` 导出 GLB 时**未在 mesh/primitive 或 `extras` 中写入 `geoType`**，且未向 JSON 导出该分类。
+   - PDMS 导出带 `OBST`/`INSU` 的同一元件时往往在 RVM 中拆成多个**同名 `CNTB` 组**（如一个 `Obstruction` 组和一个 `Primitive` 组）；`ExportGLTF` 若启用合并或在前端按名称索引，容易发生混淆或覆盖。
+3. **颜色与扩展字段的消费/校验遗漏**：
+   - `COLR` 块只允许出现在 `MODL` 顶层（不支持组内局部调色板），且 `--output-json` 未输出 `COLR` 调色板与 `CNTB.translation`。
+   - `CNTB`（`version > 2`）额外 4 字节中的第 2 字节（疑似组级 `OBST`/`INSU` 标志）被 `ParserRVM.cpp` 跳过丢弃，且对第 3/4 字节使用硬编码 `assert`；`OBST`/`INSU` 透明度的 3 个 padding 字节循环内仅反复检查 `curr_ptr[1]` 而非 `curr_ptr[i]`。
+   - 遇到非预期 chunk（例如自定义扩展块）或 `kind > 11` 时 `ParserRVM.cpp` 直接失败中止，无容错跳过模式；`read_*` 底层未做边界长度检查，`END:` 块后内容未消费校验。
+4. **`Line`（`kind == 10`）图元的管线差异**：
+   - `ParserRVM.cpp` 与 `ExportGLTF.cpp` 支持将 `Line`（常见于未赋截面的 `SCTN`、`CABLE` 中心线）导出为 `GL_LINES`（`mode = 0x0001`），但 `Tessellator.cpp` 明确跳过三角化、`Triangulation == nullptr`，`ExportObj.cpp` 等消费三角化的模块会忽略 `Line`。

@@ -1045,12 +1045,18 @@ Triangulation* TriangulationFactory::sphereBasedShape(Arena* arena, const Geomet
 
   u0.resize(rings);
   t0.resize(2 * rings);
+  // A fixed count describes the widest ring of the actual cap. For a shallow
+  // cap, its rim is smaller than the equator of the supporting sphere.
+  const bool fixedShallowCap = strategy == TessellationStrategy::Fixed && 0.f < arc && arc < half_pi;
+  const float maxRingRadiusFraction = fixedShallowCap ? std::sin(arc) : 1.f;
   auto theta_scale = arc / (rings - 1);
   for (unsigned r = 0; r < rings; r++) {
     float theta = theta_scale * r;
     t0[2 * r + 0] = std::cos(theta);
     t0[2 * r + 1] = std::sin(theta);
-    u0[r] = unsigned(std::max(3.f, t0[2 * r + 1] * samples));  // samples in this ring
+    const float ringFraction = t0[2 * r + 1] / maxRingRadiusFraction;
+    u0[r] = fixedShallowCap && r + 1 == rings ? samples :
+      unsigned(std::max(3.f, ringFraction * samples));
   }
   u0[0] = 1;
   if (is_sphere) {
